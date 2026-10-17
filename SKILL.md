@@ -28,11 +28,11 @@ The graph is built from the code itself (Python `ast`, JS/TS import regexes, Mar
 
 ## Limits to state honestly
 
-- Imports are resolved statically. Dynamic imports, plugin registries and string-based wiring are not seen.
-- Python resolution handles `from pkg import sub` and relative imports; namespace packages and `sys.path` tricks are not covered.
-- Ranking is keyword and graph based, not semantic. A task described with words that appear nowhere in the code needs an alias.
-- Files over 400 KB and non-code files (images, lock files, JSON) are skipped.
+- Static analysis only. Imports with a literal name are followed, including Python `importlib.import_module("pkg.mod")` and `__import__("pkg")`, and JS/TS `import()`; names computed at run time, plugin registries and string-based wiring are not seen.
+- JS/TS aliases come from `tsconfig.json` / `jsconfig.json` (`paths`, `baseUrl`), with `@/` as a fallback. Other bundler aliases (for example only in `vite.config`) are not read.
+- Ranking is keyword and graph based, not semantic. When no query word appears in the code, `query` says which words matched nothing and shows the alias line to add. A built-in Turkish to English developer dictionary covers common words; project terms go in `.projgraph/aliases.json`.
+- Files over 1 MB and non-code files (images, lock files, JSON) are skipped; the skipped large files are listed by `stats`.
 
 ## Viewer
 
-`html` writes `.projgraph/graph.html`, one file, no network. Tab "Graf": force layout, search, directory filter, click for symbols and neighbours, and a task box that highlights the files `query` would pick. Tab "Mimari şema": directories as boxes in layers, importers on the left and shared code on the right; hover a box to light its dependencies.
+`html` writes `.projgraph/graph.html`, one file, no network. Tab "Graf": force layout, search, directory filter, click for symbols and neighbours, and a task box that highlights the files `query` would pick. Tab "Mimari şema": directories as boxes in layers, importers on the left and shared code on the right; drag to pan, wheel or pinch to zoom, double-click or "Sığdır" to fit, hover a box to light its dependencies.
