@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>projgraph</title>
+<style>
+:root{--bg:#f7f8fb;--panel:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--accent:#4f46e5;--edge:#94a3b8;--hl:#f59e0b}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1020;--panel:#131a2e;--ink:#e5e7eb;--muted:#94a3b8;--line:#243049;--accent:#818cf8;--edge:#475569;--hl:#fbbf24}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,"Helvetica Neue",Arial,sans-serif;height:100vh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:16px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+header h1{font-size:16px;margin:0}
+header .meta{color:var(--muted);font-size:12px}
+.tabs{display:flex;gap:4px;margin-left:auto}
+.tabs button{border:1px solid var(--line);background:transparent;color:var(--ink);padding:6px 12px;border-radius:8px;cursor:pointer}
+.tabs button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+main{flex:1;display:flex;min-height:0}
+#stage{flex:1;position:relative;min-width:0}
+canvas,svg#arch{position:absolute;inset:0;width:100%;height:100%}
+svg#arch{overflow:auto;display:none}
+aside{width:340px;border-left:1px solid var(--line);background:var(--panel);padding:12px;overflow:auto}
+aside h2{font-size:13px;margin:14px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+aside code,aside .path{font:12px ui-monospace,Menlo,monospace;word-break:break-all}
+input[type=text]{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);margin-bottom:6px}
+.legend{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+.chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;border:1px solid var(--line);border-radius:999px;padding:2px 8px;cursor:pointer;user-select:none}
+.chip.off{opacity:.35}
+.chip i{width:9px;height:9px;border-radius:50%;display:inline-block}
+ul.files{list-style:none;padding:0;margin:0}
+ul.files li{padding:3px 0;cursor:pointer;border-bottom:1px dashed var(--line)}
+ul.files li:hover{color:var(--accent)}
+.tip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 9px;font-size:12px;max-width:320px;box-shadow:0 4px 14px rgba(0,0,0,.15);display:none;z-index:5}
+.hint{color:var(--muted);font-size:12px}
+.btn{border:1px solid var(--line);background:transparent;color:var(--ink);padding:5px 10px;border-radius:8px;cursor:pointer;font-size:12px}
+@media (max-width:760px){main{flex-direction:column}aside{width:auto;max-height:42vh;border-left:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">projgraph</h1><span class="meta" id="meta"></span>
+  <div class="tabs"><button id="tG" class="on">Graf</button><button id="tA">Mimari şema</button></div>
+</header>
+<main>
+  <div id="stage"><canvas id="cv"></canvas><svg id="arch"></svg><div class="tip" id="tip"></div></div>
+  <aside id="side"></aside>
+</main>
+<script>
+const D = /*__DATA__*/null;
+const $ = s => document.querySelector(s);
+const nodes = D.nodes, byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+const edges = D.edges.filter(e => byId[e[0]] && byId[e[1]]);
+const grp = n => n.id.includes('/') ? n.id.split('/')[0] : '(kök)';
+const dirs = [...new Set(nodes.map(grp))].sort();
+const PAL = ['#4f46e5','#0ea5e9','#10b981','#f59e0b','#ef4444','#a855f7','#14b8a6','#ec4899','#84cc16','#f97316','#64748b','#06b6d4'];
+const color = Object.fromEntries(dirs.map((d, i) => [d, PAL[i % PAL.length]]));
+const hidden = new Set();
+$('#title').textContent = D.name;
+$('#meta').textContent = nodes.length + ' dosya · ' + edges.length + ' kenar · ' + new Date(D.built_at * 1000).toLocaleString('tr-TR');
+const nb = {}; nodes.forEach(n => nb[n.id] = new Set());
+edges.forEach(([s, t]) => { nb[s].add(t); nb[t].add(s); });
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---------- side panel ---------- */
+let sel = null, ctxSet = new Map(), query = '';
+function side() {
+  const s = $('#side');
+  let h = '<input type="text" id="q" placeholder="Dosya ara…" value="' + esc(query) + '">';
+  h += '<input type="text" id="task" placeholder="Görev yaz, gerekli bağlamı vurgula…">';
+  h += '<div class="hint">Görev kutusu <code>projgraph query</code> mantığının sade bir kopyasıdır.</div>';
+  h += '<div class="legend">' + dirs.map(d => '<span class="chip' + (hidden.has(d) ? ' off' : '') + '" data-d="' + esc(d) + '"><i style="background:' + color[d] + '"></i>' + esc(d) + '</span>').join('') + '</div>';
+  if (ctxSet.size) h += '<h2>Önerilen bağlam (' + ctxSet.size + ')</h2><ul class="files">' + [...ctxSet].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([id, v]) => '<li data-f="' + esc(id) + '">' + esc(id) + ' <span class="hint">' + v.toFixed(1) + '</span></li>').join('') + '</ul>';
+  if (sel) {
+    const n = byId[sel];
+    h += '<h2>Seçili dosya</h2><div class="path"><b>' + esc(n.id) + '</b></div><div class="hint">' + n.lang + ' · ' + n.lines + ' satır · ~' + Math.round(n.size / 4) + ' token · merkezilik ' + n.rank.toFixed(2) + '</div>';
+    if (n.summary) h += '<p>' + esc(n.summary) + '</p>';
+    const ins = edges.filter(e => e[1] === n.id && e[2] === 'import').map(e => e[0]);
+    const outs = edges.filter(e => e[0] === n.id && e[2] === 'import').map(e => e[1]);
+    const li = a => a.length ? '<ul class="files">' + a.slice(0, 25).map(f => '<li data-f="' + esc(f) + '">' + esc(f) + '</li>').join('') + '</ul>' : '<div class="hint">yok</div>';
+    h += '<h2>İçe alır (' + outs.length + ')</h2>' + li(outs) + '<h2>İçe alanlar (' + ins.length + ')</h2>' + li(ins);
+    if (n.symbols.length) h += '<h2>Semboller</h2><ul class="files">' + n.symbols.map(x => '<li><code>' + esc(x.name) + '</code> <span class="hint">' + x.kind + ' :' + x.line + '</span></li>').join('') + '</ul>';
+    if (n.external.length) h += '<h2>Dış bağımlılık</h2><div class="hint">' + n.external.map(esc).join(', ') + '</div>';
+  } else h += '<p class="hint">Bir düğüme tıkla: özeti, sembolleri ve komşuları burada görünür. Tekerlek yakınlaştırır, boşlukta sürükle kaydırır.</p>';
+  s.innerHTML = h;
+  $('#q').oninput = e => { query = e.target.value.toLowerCase(); draw(); };
+  $('#task').oninput = e => { setTask(e.target.value); };
+  s.querySelectorAll('.chip').forEach(c => c.onclick = () => { const d = c.dataset.d; hidden.has(d) ? hidden.delete(d) : hidden.add(d); side(); draw(); });
+  s.querySelectorAll('li[data-f]').forEach(li => li.onclick = () => { select(li.dataset.f); });
+  if (document.activeElement === document.body) { /* keep focus */ }
+}
+const tok = t => (t.toLowerCase().match(/[^\W\d_]{2,}/gu) || []);
+function setTask(text) {
+  ctxSet = new Map();
+  const terms = [...new Set(tok(text).flatMap(w => w.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s_]+/)))];
+  if (terms.length) {
+    const sc = {};
+    nodes.forEach(n => {
+      const p = n.id.toLowerCase(), sm = (n.summary || '').toLowerCase();
+      let s = 0;
+      terms.forEach(t => { if (p.includes(t)) s += 3; if (n.symbols.some(x => x.name.toLowerCase().includes(t))) s += 2; if (sm.includes(t)) s += 1.5; });
+      if (s) sc[n.id] = s * (n.lang === 'md' ? .45 : 1) * (/(^|\/)(tests?|__tests__)\/|(^|\/)test_|_test\.|\.test\.|\.spec\./.test(n.id) ? .7 : 1) * (1 + .5 * n.rank);
+    });
+    const seeds = Object.keys(sc).sort((a, b) => sc[b] - sc[a]).slice(0, 12);
+    seeds.forEach(i => ctxSet.set(i, sc[i]));
+    seeds.forEach(i => nb[i].forEach(j => { const v = sc[i] * .4; if (!ctxSet.has(j) || ctxSet.get(j) < v) ctxSet.set(j, v); }));
+  }
+  const keep = $('#task').value;
+  side(); $('#task').value = keep; $('#task').focus();
+  draw();
+}
+function select(id) { sel = id; side(); if (view === 'g') center(id); draw(); }
+
+/* ---------- force graph ---------- */
+const cv = $('#cv'), ctx = cv.getContext('2d');
+let W = 0, H = 0, view = 'g', tf = {x: 0, y: 0, k: 1}, drag = null, pan = null, hover = null, alpha = 1;
+const vis = nodes.length > 900 ? nodes.slice().sort((a, b) => b.rank - a.rank).slice(0, 900) : nodes;
+const P = {}; vis.forEach((n, i) => { const a = i * 2.399, r = 8 * Math.sqrt(i + 1) * 4; P[n.id] = {x: Math.cos(a) * r, y: Math.sin(a) * r, vx: 0, vy: 0}; });
+const links = edges.filter(e => P[e[0]] && P[e[1]]);
+const R = n => 3 + Math.sqrt(Math.max(n.lines, 1)) * .22 + n.rank * 7;
+function resize() { const r = cv.getBoundingClientRect(); const dpr = devicePixelRatio || 1; W = r.width; H = r.height; cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); if (tf.x === 0 && tf.y === 0) { tf.x = W / 2; tf.y = H / 2; } draw(); }
+function step() {
+  const ids = vis.map(n => n.id), n = ids.length;
+  for (let i = 0; i < n; i++) { const a = P[ids[i]]; for (let j = i + 1; j < n; j++) { const b = P[ids[j]]; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy + .01; if (d2 > 90000) continue; const f = 1400 / d2, d = Math.sqrt(d2); dx /= d; dy /= d; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f; } }
+  links.forEach(([s, t]) => { const a = P[s], b = P[t]; const dx = b.x - a.x, dy = b.y - a.y, d = Math.sqrt(dx * dx + dy * dy) + .01, f = (d - 55) * .012; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f; });
+  ids.forEach(id => { const p = P[id]; p.vx -= p.x * .004; p.vy -= p.y * .004; if (drag !== id) { p.x += p.vx * alpha; p.y += p.vy * alpha; } p.vx *= .82; p.vy *= .82; });
+  alpha = Math.max(alpha * .985, .03);
+}
+function draw() {
+  if (view !== 'g') return;
+  ctx.clearRect(0, 0, W, H); ctx.save(); ctx.translate(tf.x, tf.y); ctx.scale(tf.k, tf.k);
+  const hasCtx = ctxSet.size > 0, hasQ = query.length > 0;
+  const on = n => !hidden.has(grp(n)) && (!hasQ || n.id.toLowerCase().includes(query));
+  const edge = getComputedStyle(document.documentElement).getPropertyValue('--edge');
+  ctx.lineWidth = .6 / tf.k + .2;
+  links.forEach(([s, t, k]) => {
+    const a = byId[s], b = byId[t]; if (hidden.has(grp(a)) || hidden.has(grp(b))) return;
+    const focus = sel && (s === sel || t === sel);
+    ctx.globalAlpha = focus ? .95 : (hasCtx || hasQ ? .08 : .35);
+    ctx.strokeStyle = focus ? getComputedStyle(document.documentElement).getPropertyValue('--hl') : edge;
+    ctx.setLineDash(k === 'tests' ? [3, 3] : []);
+    ctx.lineWidth = focus ? 1.6 / tf.k + .4 : .6 / tf.k + .2;
+    ctx.beginPath(); ctx.moveTo(P[s].x, P[s].y); ctx.lineTo(P[t].x, P[t].y); ctx.stroke();
+  });
+  ctx.setLineDash([]);
+  vis.forEach(n => {
+    if (hidden.has(grp(n))) return;
+    const p = P[n.id], r = R(n); let a = 1;
+    if (hasCtx) a = ctxSet.has(n.id) ? 1 : .12; if (hasQ) a = on(n) ? 1 : .1;
+    if (sel && (n.id === sel || nb[sel].has(n.id))) a = 1; else if (sel && a === 1 && !hasCtx && !hasQ) a = .35;
+    ctx.globalAlpha = a; ctx.fillStyle = color[grp(n)];
+    ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 6.2832); ctx.fill();
+    if (n.id === sel || n.id === hover) { ctx.lineWidth = 2 / tf.k; ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--hl'); ctx.stroke(); }
+    if ((n.rank > .25 || n.id === sel || n.id === hover || (hasCtx && ctxSet.has(n.id) && tf.k > .8)) && a > .3) { ctx.globalAlpha = Math.min(1, a + .2); ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ink'); ctx.font = (11 / tf.k + 1) + 'px sans-serif'; ctx.fillText(n.id.split('/').pop(), p.x + r + 3, p.y + 3); }
+  });
+  ctx.restore();
+}
+function tick() { if (view === 'g' && alpha > .031) { step(); step(); draw(); } requestAnimationFrame(tick); }
+function center(id) { const p = P[id]; if (!p) return; tf.x = W / 2 - p.x * tf.k; tf.y = H / 2 - p.y * tf.k; }
+const world = e => { const r = cv.getBoundingClientRect(); return {x: (e.clientX - r.left - tf.x) / tf.k, y: (e.clientY - r.top - tf.y) / tf.k}; };
+const pick = e => { const w = world(e); let best = null, bd = 1e9; vis.forEach(n => { if (hidden.has(grp(n))) return; const p = P[n.id], d = Math.hypot(p.x - w.x, p.y - w.y); if (d < R(n) + 4 / tf.k && d < bd) { bd = d; best = n.id; } }); return best; };
+cv.onmousedown = e => { const id = pick(e); if (id) { drag = id; alpha = .5; } else pan = {x: e.clientX - tf.x, y: e.clientY - tf.y}; };
+window.onmouseup = e => { if (drag && !cv._moved) select(drag); drag = null; pan = null; cv._moved = false; };
+cv.onmousemove = e => {
+  const tip = $('#tip');
+  if (drag) { const w = world(e), p = P[drag]; p.x = w.x; p.y = w.y; cv._moved = true; alpha = .4; return; }
+  if (pan) { tf.x = e.clientX - pan.x; tf.y = e.clientY - pan.y; draw(); return; }
+  const id = pick(e); if (id !== hover) { hover = id; draw(); }
+  if (id) { const n = byId[id]; tip.style.display = 'block'; tip.style.left = (e.offsetX + 14) + 'px'; tip.style.top = (e.offsetY + 14) + 'px'; tip.innerHTML = '<b>' + esc(n.id) + '</b><br><span class="hint">' + esc(n.summary || n.lang) + '</span>'; } else tip.style.display = 'none';
+};
+cv.onwheel = e => { e.preventDefault(); const k = Math.min(6, Math.max(.15, tf.k * (e.deltaY < 0 ? 1.12 : .89))); const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top; tf.x = mx - (mx - tf.x) * k / tf.k; tf.y = my - (my - tf.y) * k / tf.k; tf.k = k; draw(); };
+
+/* ---------- architecture diagram (directory level) ---------- */
+function arch() {
+  const svg = $('#arch'); svg.innerHTML = '';
+  const dkey = n => { const p = n.id.split('/'); return p.length <= 1 ? '(kök)' : p.length === 2 ? p[0] : p[0] + '/' + p[1]; };
+  const boxes = {}; nodes.forEach(n => { const k = dkey(n); (boxes[k] = boxes[k] || {k, files: [], lines: 0, top: grp(n)}); boxes[k].files.push(n.id); boxes[k].lines += n.lines; });
+  const cnt = {}; edges.forEach(([s, t, kind]) => { if (kind !== 'import') return; const a = dkey(byId[s]), b = dkey(byId[t]); if (a === b) return; const key = a + '\u0000' + b; cnt[key] = (cnt[key] || 0) + 1; });
+  const all = Object.keys(boxes), linked = new Set();
+  Object.keys(cnt).forEach(k => { const [a, b] = k.split('\u0000'); linked.add(a); linked.add(b); });
+  const ids = all.filter(i => linked.has(i)), lone = all.filter(i => !linked.has(i)).sort();
+  const out = {}; ids.forEach(i => out[i] = []);
+  Object.keys(cnt).forEach(k => { const [a, b] = k.split('\u0000'); out[a].push(b); });
+  // break cycles with a DFS, then longest path from importers: importers on the left, shared code on the right
+  const state = {}, back = new Set();
+  const dfs = u => { state[u] = 1; out[u].forEach(v => { if (state[v] === 1) back.add(u + '\u0000' + v); else if (!state[v]) dfs(v); }); state[u] = 2; };
+  ids.forEach(i => { if (!state[i]) dfs(i); });
+  const layer = {}; ids.forEach(i => layer[i] = 0);
+  for (let r = 0; r < ids.length; r++) { let ch = false; Object.keys(cnt).forEach(k => { if (back.has(k)) return; const [a, b] = k.split('\u0000'); if (layer[b] < layer[a] + 1) { layer[b] = layer[a] + 1; ch = true; } }); if (!ch) break; }
+  const cols = {}; ids.forEach(i => (cols[layer[i]] = cols[layer[i]] || []).push(i));
+  const order = Object.keys(cols).sort((a, b) => a - b), row = {};
+  order.forEach((c, ci) => {
+    if (ci === 0) cols[c].sort((a, b) => boxes[b].files.length - boxes[a].files.length);
+    else cols[c].sort((a, b) => { const bc = id => { const ps = Object.keys(cnt).map(k => k.split('\u0000')).filter(p => p[1] === id && row[p[0]] !== undefined).map(p => row[p[0]]); return ps.length ? ps.reduce((x, y) => x + y, 0) / ps.length : 1e3; }; return bc(a) - bc(b); });
+    cols[c].forEach((id, ri) => row[id] = ri);
+  });
+  const BW = 190, BH = 54, GX = 130, GY = 22, PADX = 30, PADY = 30, pos = {};
+  let maxRows = 0;
+  order.forEach((c, ci) => { cols[c].forEach((id, ri) => { pos[id] = {x: PADX + ci * (BW + GX), y: PADY + ri * (BH + GY)}; }); maxRows = Math.max(maxRows, cols[c].length); });
+  const nc = order.length, LW = 150, LH = 30;
+  const w = Math.max(PADX * 2 + nc * BW + (nc - 1) * GX, 700);
+  const perRow = Math.max(1, Math.floor((w - PADX * 2) / (LW + 10)));
+  const baseY = PADY + maxRows * (BH + GY) + 30;
+  lone.forEach((id, i) => { pos[id] = {x: PADX + (i % perRow) * (LW + 10), y: baseY + 24 + Math.floor(i / perRow) * (LH + 8), lone: true}; });
+  const h = baseY + 24 + Math.ceil(lone.length / perRow) * (LH + 8) + PADY;
+  svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h); svg.style.minWidth = w + 'px'; svg.style.minHeight = h + 'px';
+  const ink = 'var(--ink)', edgeC = 'var(--edge)';
+  let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="' + edgeC + '"/></marker></defs>';
+  Object.keys(cnt).forEach(k => { const [a, b] = k.split('\u0000'), pa = pos[a], pb = pos[b]; const x1 = pa.x + BW, y1 = pa.y + BH / 2, x2 = pb.x, y2 = pb.y + BH / 2; const rev = x2 <= x1; const m = (x1 + x2) / 2; const sw = Math.min(4, .7 + Math.log2(cnt[k] + 1) * .55);
+    const d = rev ? 'M' + pa.x + ' ' + y1 + ' C ' + (pa.x - 70) + ' ' + y1 + ',' + (pb.x + BW + 70) + ' ' + y2 + ',' + (pb.x + BW) + ' ' + y2 : 'M' + x1 + ' ' + y1 + ' C ' + m + ' ' + y1 + ',' + m + ' ' + y2 + ',' + x2 + ' ' + y2;
+    s += '<g class="ed" data-a="' + esc(a) + '" data-b="' + esc(b) + '"><path d="' + d + '" fill="none" stroke="' + edgeC + '" stroke-width="' + sw + '" opacity=".28" marker-end="url(#ar)"><title>' + esc(a) + ' → ' + esc(b) + ' (' + cnt[k] + ' içe alma)</title></path>';
+    s += '<text x="' + m + '" y="' + ((y1 + y2) / 2 - 4) + '" font-size="10" fill="var(--muted)" text-anchor="middle" opacity="0">' + cnt[k] + '</text></g>'; });
+  ids.forEach(id => { const p = pos[id], b = boxes[id]; s += '<g class="bx" data-k="' + esc(id) + '" style="cursor:pointer"><rect x="' + p.x + '" y="' + p.y + '" width="' + BW + '" height="' + BH + '" rx="10" fill="var(--panel)" stroke="' + color[b.top] + '" stroke-width="2"/><rect x="' + p.x + '" y="' + p.y + '" width="6" height="' + BH + '" rx="3" fill="' + color[b.top] + '"/><text x="' + (p.x + 16) + '" y="' + (p.y + 22) + '" font-size="13" font-weight="600" fill="' + ink + '">' + esc(id.length > 24 ? '…' + id.slice(-23) : id) + '</text><text x="' + (p.x + 16) + '" y="' + (p.y + 41) + '" font-size="11" fill="var(--muted)">' + b.files.length + ' dosya · ' + b.lines + ' satır</text></g>'; });
+  if (lone.length) s += '<text x="' + PADX + '" y="' + (baseY + 12) + '" font-size="12" fill="var(--muted)">Diğer klasörlerle içe alma bağı olmayanlar (' + lone.length + '): dokümanlar, betikler, yapılandırma</text>';
+  lone.forEach(id => { const p = pos[id], b = boxes[id]; s += '<g class="bx" data-k="' + esc(id) + '" style="cursor:pointer"><rect x="' + p.x + '" y="' + p.y + '" width="' + LW + '" height="' + LH + '" rx="8" fill="var(--panel)" stroke="' + color[b.top] + '" stroke-width="1.5"/><text x="' + (p.x + 10) + '" y="' + (p.y + 19) + '" font-size="11" fill="' + ink + '">' + esc(id.length > 17 ? '…' + id.slice(-16) : id) + ' <tspan fill="var(--muted)">' + b.files.length + '</tspan></text></g>'; });
+  svg.innerHTML = s;
+  svg.querySelectorAll('.bx').forEach(g => {
+    g.onmouseenter = () => svg.querySelectorAll('.ed').forEach(e => { const on = e.dataset.a === g.dataset.k || e.dataset.b === g.dataset.k; e.firstChild.setAttribute('opacity', on ? '.95' : '.07'); e.lastChild.setAttribute('opacity', on ? '1' : '0'); e.firstChild.setAttribute('stroke', on ? 'var(--hl)' : 'var(--edge)'); });
+    g.onmouseleave = () => svg.querySelectorAll('.ed').forEach(e => { e.firstChild.setAttribute('opacity', '.28'); e.lastChild.setAttribute('opacity', '0'); e.firstChild.setAttribute('stroke', 'var(--edge)'); });
+  });
+  svg.querySelectorAll('.bx').forEach(g => g.onclick = () => {
+    const b = boxes[g.dataset.k]; sel = null;
+    const s2 = $('#side'); s2.innerHTML = '<h2>Klasör</h2><div class="path"><b>' + esc(b.k) + '</b></div><div class="hint">' + b.files.length + ' dosya · ' + b.lines + ' satır</div><p><button class="btn" id="goG">Grafta göster</button></p><h2>Dosyalar</h2><ul class="files">' + b.files.slice(0, 80).map(f => '<li data-f="' + esc(f) + '">' + esc(f) + '</li>').join('') + '</ul>';
+    s2.querySelectorAll('li[data-f]').forEach(li => li.onclick = () => { tab('g'); select(li.dataset.f); });
+    $('#goG').onclick = () => { tab('g'); query = b.k.toLowerCase().replace('(kök)', ''); side(); draw(); };
+  });
+}
+function tab(v) {
+  view = v; $('#tG').classList.toggle('on', v === 'g'); $('#tA').classList.toggle('on', v === 'a');
+  cv.style.display = v === 'g' ? 'block' : 'none'; $('#arch').style.display = v === 'a' ? 'block' : 'none'; $('#stage').style.overflow = v === 'a' ? 'auto' : 'hidden';
+  if (v === 'a') { arch(); $('#side').innerHTML = '<p class="hint">Mimari şema klasör düzeyindedir. Soldaki kutular başkalarını içe alır, sağdakiler ortak koddur. Bir kutunun üstüne gelince bağları ve içe alma adetleri parlar. Tıklayınca dosyalarını listeler.</p>'; } else { side(); resize(); }
+}
+$('#tG').onclick = () => tab('g'); $('#tA').onclick = () => tab('a');
+window.onresize = resize; side(); resize(); requestAnimationFrame(tick);
+</script>
+</body>
+</html>
