@@ -18,7 +18,11 @@ header .meta{color:var(--muted);font-size:12px}
 main{flex:1;display:flex;min-height:0}
 #stage{flex:1;position:relative;min-width:0}
 canvas,svg#arch{position:absolute;inset:0;width:100%;height:100%}
-svg#arch{overflow:auto;display:none}
+svg#arch{overflow:hidden;display:none;cursor:grab;touch-action:none;user-select:none}
+svg#arch.grabbing{cursor:grabbing}
+.zoom{position:absolute;right:14px;bottom:14px;display:none;flex-direction:column;gap:6px;z-index:4}
+.zoom button{width:34px;height:34px;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;cursor:pointer;font-size:16px}
+.zoom button.w{width:auto;padding:0 10px;font-size:12px}
 aside{width:340px;border-left:1px solid var(--line);background:var(--panel);padding:12px;overflow:auto}
 aside h2{font-size:13px;margin:14px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
 aside code,aside .path{font:12px ui-monospace,Menlo,monospace;word-break:break-all}
@@ -42,7 +46,7 @@ ul.files li:hover{color:var(--accent)}
   <div class="tabs"><button id="tG" class="on">Graf</button><button id="tA">Mimari şema</button></div>
 </header>
 <main>
-  <div id="stage"><canvas id="cv"></canvas><svg id="arch"></svg><div class="tip" id="tip"></div></div>
+  <div id="stage"><canvas id="cv"></canvas><svg id="arch"></svg><div class="tip" id="tip"></div><div class="zoom" id="zoom"><button id="zi" title="Yakınlaştır">+</button><button id="zo" title="Uzaklaştır">−</button><button id="zf" class="w" title="Sığdır">Sığdır</button></div></div>
   <aside id="side"></aside>
 </main>
 <script>
@@ -202,7 +206,7 @@ function arch() {
   const baseY = PADY + maxRows * (BH + GY) + 30;
   lone.forEach((id, i) => { pos[id] = {x: PADX + (i % perRow) * (LW + 10), y: baseY + 24 + Math.floor(i / perRow) * (LH + 8), lone: true}; });
   const h = baseY + 24 + Math.ceil(lone.length / perRow) * (LH + 8) + PADY;
-  svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h); svg.style.minWidth = w + 'px'; svg.style.minHeight = h + 'px';
+  AW = w; AH = h;
   const ink = 'var(--ink)', edgeC = 'var(--edge)';
   let s = '<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="' + edgeC + '"/></marker></defs>';
   Object.keys(cnt).forEach(k => { const [a, b] = k.split('\u0000'), pa = pos[a], pb = pos[b]; const x1 = pa.x + BW, y1 = pa.y + BH / 2, x2 = pb.x, y2 = pb.y + BH / 2; const rev = x2 <= x1; const m = (x1 + x2) / 2; const sw = Math.min(4, .7 + Math.log2(cnt[k] + 1) * .55);
@@ -212,25 +216,49 @@ function arch() {
   ids.forEach(id => { const p = pos[id], b = boxes[id]; s += '<g class="bx" data-k="' + esc(id) + '" style="cursor:pointer"><rect x="' + p.x + '" y="' + p.y + '" width="' + BW + '" height="' + BH + '" rx="10" fill="var(--panel)" stroke="' + color[b.top] + '" stroke-width="2"/><rect x="' + p.x + '" y="' + p.y + '" width="6" height="' + BH + '" rx="3" fill="' + color[b.top] + '"/><text x="' + (p.x + 16) + '" y="' + (p.y + 22) + '" font-size="13" font-weight="600" fill="' + ink + '">' + esc(id.length > 24 ? '…' + id.slice(-23) : id) + '</text><text x="' + (p.x + 16) + '" y="' + (p.y + 41) + '" font-size="11" fill="var(--muted)">' + b.files.length + ' dosya · ' + b.lines + ' satır</text></g>'; });
   if (lone.length) s += '<text x="' + PADX + '" y="' + (baseY + 12) + '" font-size="12" fill="var(--muted)">Diğer klasörlerle içe alma bağı olmayanlar (' + lone.length + '): dokümanlar, betikler, yapılandırma</text>';
   lone.forEach(id => { const p = pos[id], b = boxes[id]; s += '<g class="bx" data-k="' + esc(id) + '" style="cursor:pointer"><rect x="' + p.x + '" y="' + p.y + '" width="' + LW + '" height="' + LH + '" rx="8" fill="var(--panel)" stroke="' + color[b.top] + '" stroke-width="1.5"/><text x="' + (p.x + 10) + '" y="' + (p.y + 19) + '" font-size="11" fill="' + ink + '">' + esc(id.length > 17 ? '…' + id.slice(-16) : id) + ' <tspan fill="var(--muted)">' + b.files.length + '</tspan></text></g>'; });
-  svg.innerHTML = s;
+  svg.innerHTML = '<g id="vp">' + s + '</g>';
+  fit(false);
   svg.querySelectorAll('.bx').forEach(g => {
     g.onmouseenter = () => svg.querySelectorAll('.ed').forEach(e => { const on = e.dataset.a === g.dataset.k || e.dataset.b === g.dataset.k; e.firstChild.setAttribute('opacity', on ? '.95' : '.07'); e.lastChild.setAttribute('opacity', on ? '1' : '0'); e.firstChild.setAttribute('stroke', on ? 'var(--hl)' : 'var(--edge)'); });
     g.onmouseleave = () => svg.querySelectorAll('.ed').forEach(e => { e.firstChild.setAttribute('opacity', '.28'); e.lastChild.setAttribute('opacity', '0'); e.firstChild.setAttribute('stroke', 'var(--edge)'); });
   });
-  svg.querySelectorAll('.bx').forEach(g => g.onclick = () => {
+  svg.querySelectorAll('.bx').forEach(g => g._open = () => {
     const b = boxes[g.dataset.k]; sel = null;
     const s2 = $('#side'); s2.innerHTML = '<h2>Klasör</h2><div class="path"><b>' + esc(b.k) + '</b></div><div class="hint">' + b.files.length + ' dosya · ' + b.lines + ' satır</div><p><button class="btn" id="goG">Grafta göster</button></p><h2>Dosyalar</h2><ul class="files">' + b.files.slice(0, 80).map(f => '<li data-f="' + esc(f) + '">' + esc(f) + '</li>').join('') + '</ul>';
     s2.querySelectorAll('li[data-f]').forEach(li => li.onclick = () => { tab('g'); select(li.dataset.f); });
     $('#goG').onclick = () => { tab('g'); query = b.k.toLowerCase().replace('(kök)', ''); side(); draw(); };
   });
 }
+/* ---------- architecture view: drag to pan, wheel / pinch / buttons to zoom ---------- */
+let AW = 0, AH = 0;
+const av = {x: 0, y: 0, k: 1, moved: false}, ptrs = new Map();
+const asvg = $('#arch');
+function applyAv() { const g = asvg.querySelector('#vp'); if (g) g.setAttribute('transform', 'translate(' + av.x + ' ' + av.y + ') scale(' + av.k + ')'); }
+function fit(full) { const r = asvg.getBoundingClientRect(); if (!r.width || !AW) return; av.k = Math.min(r.width / AW, r.height / AH, 1.3) * .96; av.x = (r.width - AW * av.k) / 2; if (!full && av.k < .65) { av.k = .65; av.x = 20; } av.y = Math.max(8, (r.height - AH * av.k) / 2); applyAv(); }
+function zoomAt(f, cx, cy) { const k = Math.min(5, Math.max(.1, av.k * f)); av.x = cx - (cx - av.x) * k / av.k; av.y = cy - (cy - av.y) * k / av.k; av.k = k; applyAv(); }
+const rel = e => { const r = asvg.getBoundingClientRect(); return {x: e.clientX - r.left, y: e.clientY - r.top}; };
+asvg.addEventListener('wheel', e => { e.preventDefault(); const p = rel(e); zoomAt(Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0015)), p.x, p.y); }, {passive: false});
+asvg.addEventListener('pointerdown', e => { av.down = e.target.closest ? e.target.closest('.bx') : null; asvg.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, rel(e)); av.moved = false; av.start = {x: e.clientX, y: e.clientY}; asvg.classList.add('grabbing'); });
+asvg.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) return;
+  const prev = ptrs.get(e.pointerId), cur = rel(e);
+  if (ptrs.size === 1) { av.x += cur.x - prev.x; av.y += cur.y - prev.y; if (Math.hypot(e.clientX - av.start.x, e.clientY - av.start.y) > 4) av.moved = true; applyAv(); }
+  else if (ptrs.size === 2) { const other = [...ptrs.entries()].find(([id]) => id !== e.pointerId)[1]; const d0 = Math.hypot(prev.x - other.x, prev.y - other.y), d1 = Math.hypot(cur.x - other.x, cur.y - other.y); if (d0 > 0) zoomAt(d1 / d0, (cur.x + other.x) / 2, (cur.y + other.y) / 2); av.moved = true; }
+  ptrs.set(e.pointerId, cur);
+});
+const endPtr = e => { if (e.type === 'pointerup' && !av.moved && ptrs.size === 1 && av.down && av.down._open) av.down._open(); ptrs.delete(e.pointerId); if (!ptrs.size) { asvg.classList.remove('grabbing'); setTimeout(() => { av.moved = false; }, 0); } };
+asvg.addEventListener('pointerup', endPtr); asvg.addEventListener('pointercancel', endPtr);
+asvg.addEventListener('dblclick', e => { if (!e.target.closest('.bx')) fit(true); });
+$('#zi').onclick = () => { const r = asvg.getBoundingClientRect(); zoomAt(1.25, r.width / 2, r.height / 2); };
+$('#zo').onclick = () => { const r = asvg.getBoundingClientRect(); zoomAt(.8, r.width / 2, r.height / 2); };
+$('#zf').onclick = () => fit(true);
 function tab(v) {
   view = v; $('#tG').classList.toggle('on', v === 'g'); $('#tA').classList.toggle('on', v === 'a');
-  cv.style.display = v === 'g' ? 'block' : 'none'; $('#arch').style.display = v === 'a' ? 'block' : 'none'; $('#stage').style.overflow = v === 'a' ? 'auto' : 'hidden';
-  if (v === 'a') { arch(); $('#side').innerHTML = '<p class="hint">Mimari şema klasör düzeyindedir. Soldaki kutular başkalarını içe alır, sağdakiler ortak koddur. Bir kutunun üstüne gelince bağları ve içe alma adetleri parlar. Tıklayınca dosyalarını listeler.</p>'; } else { side(); resize(); }
+  cv.style.display = v === 'g' ? 'block' : 'none'; $('#arch').style.display = v === 'a' ? 'block' : 'none'; $('#stage').style.overflow = 'hidden'; $('#zoom').style.display = v === 'a' ? 'flex' : 'none';
+  if (v === 'a') { arch(); $('#side').innerHTML = '<p class="hint">Mimari şema klasör düzeyindedir. Soldaki kutular başkalarını içe alır, sağdakiler ortak koddur. Boşlukta sürükleyerek kaydır, tekerlek veya iki parmakla yakınlaştır, çift tıkla ya da Sığdır ile başa dön. Bir kutunun üstüne gelince bağları parlar, tıklayınca dosyalarını listeler.</p>'; } else { side(); resize(); }
 }
 $('#tG').onclick = () => tab('g'); $('#tA').onclick = () => tab('a');
-window.onresize = resize; side(); resize(); requestAnimationFrame(tick);
+window.onresize = () => { resize(); if (view === 'a') fit(false); }; side(); resize(); requestAnimationFrame(tick);
 </script>
 </body>
 </html>

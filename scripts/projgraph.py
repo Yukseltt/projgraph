@@ -26,7 +26,7 @@ import webbrowser
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = 2
+VERSION = 3
 SKIP_DIRS = {
     ".git", "node_modules", ".venv", "venv", "env", "__pycache__", "dist", "build", ".next", ".projgraph",
     ".orchestra", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", "coverage", ".idea", ".vscode",
@@ -38,7 +38,7 @@ LANG = {
     ".css": "other", ".sh": "other",
 }
 JS_EXT = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]
-MAX_BYTES = 400_000
+MAX_BYTES = 1_000_000
 MAX_TERMS = 80
 STOP = set(
     "the and for with from that this not are was but you all can has have self cls none true false return "
@@ -68,7 +68,7 @@ def list_files(root: Path):
             dn[:] = [d for d in dn if d not in SKIP_DIRS]
             for f in fn:
                 files.append(os.path.relpath(os.path.join(dp, f), root))
-    keep = []
+    keep, big = [], []
     for rel in files:
         parts = Path(rel).parts
         if any(p in SKIP_DIRS for p in parts):
@@ -77,12 +77,15 @@ def list_files(root: Path):
             continue
         full = root / rel
         try:
-            if not full.is_file() or full.stat().st_size > MAX_BYTES:
+            if not full.is_file():
+                continue
+            if full.stat().st_size > MAX_BYTES:
+                big.append({"file": rel.replace(os.sep, "/"), "bytes": full.stat().st_size})
                 continue
         except OSError:
             continue
         keep.append(rel.replace(os.sep, "/"))
-    return sorted(set(keep))
+    return sorted(set(keep)), big
 
 
 FOLD = str.maketrans({"ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u", "â": "a", "î": "i", "û": "u", "\u0307": None})
@@ -137,6 +140,13 @@ def parse_python(text: str):
             info["raw_imports"].append(
                 {"level": node.level or 0, "module": node.module or "", "names": [a.name for a in node.names]}
             )
+    for node in ast.walk(tree):  # importlib.import_module("pkg.mod") and __import__("pkg") with a literal name
+        if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            fn = node.func
+            name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+            lit = node.args[0].value
+            if name in ("import_module", "__import__") and lit and not lit.startswith("."):
+                info["raw_imports"].append({"level": 0, "module": lit, "names": [], "dynamic": True})
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             kind = "class" if isinstance(node, ast.ClassDef) else "function"
@@ -236,17 +246,51 @@ def resolve_python(imp, src: str, files: set):
     return out
 
 
-def resolve_spec(spec: str, src: str, files: set, plain_relative=False):
+def load_ts_aliases(root: Path):
+    """[(prefix, [base dirs relative to the repo root])] from tsconfig/jsconfig `paths` and `baseUrl`."""
+    out, seen = [], set()
+    cfgs = []
+    for name in ("tsconfig.json", "jsconfig.json", "tsconfig.app.json", "tsconfig.base.json"):
+        cfgs += [root / name] + [root / d / name for d in ("frontend", "web", "client", "app", "src", "packages")]
+    for cfg in cfgs:
+        if cfg in seen or not cfg.is_file():
+            continue
+        seen.add(cfg)
+        try:
+            raw = cfg.read_text(encoding="utf-8")
+            raw = re.sub(r"/\*.*?\*/|(?<![:\"'])//[^\n]*", "", raw, flags=re.S)
+            co = json.loads(re.sub(r",\s*([}\]])", r"\1", raw)).get("compilerOptions", {})
+        except (OSError, ValueError):
+            continue
+        cdir = cfg.parent.relative_to(root)
+        base = cdir / co.get("baseUrl", ".")
+        for pat, targets in (co.get("paths") or {}).items():
+            if not pat.endswith("*"):
+                continue
+            bases = [os.path.normpath((base / t[:-1]).as_posix()).replace(os.sep, "/") for t in targets if t.endswith("*")]
+            if bases:
+                out.append((pat[:-1], bases))
+        if co.get("baseUrl") and co["baseUrl"] not in (".", "./"):
+            out.append(("", [os.path.normpath(base.as_posix()).replace(os.sep, "/")]))
+    return out
+
+
+def resolve_spec(spec: str, src: str, files: set, plain_relative=False, ts_alias=()):
     out = set()
     src_dir = Path(src).parent
-    if spec.startswith("@/"):
+    aliased = [Path(b) / spec[len(pre):] for pre, bs in ts_alias if pre and spec.startswith(pre) for b in bs]
+    if aliased:
+        bases = aliased
+    elif spec.startswith("@/"):
         bases = [Path("src") / spec[2:]]
     elif spec.startswith("."):
         bases = [src_dir / spec]
     elif plain_relative:  # Markdown: [x](docs/a.md) is relative to the file, then to the repo root
         bases = [src_dir / spec, Path(spec)]
     else:
-        return out
+        bases = [Path(b) / spec for pre, bs in ts_alias if pre == "" for b in bs]  # tsconfig baseUrl imports
+        if not bases:
+            return out
     for b in bases:
         p = os.path.normpath(b.as_posix()).replace(os.sep, "/")
         cands = [p] + [p + e for e in JS_EXT + [".md"]] + [p + "/index" + e for e in JS_EXT]
@@ -342,8 +386,9 @@ def build(root: Path, outdir: Path, force=False):
                 cache = c.get("files", {})
         except (OSError, ValueError):
             cache = {}
-    files = list_files(root)
+    files, big = list_files(root)
     fset = set(files)
+    ts_alias = load_ts_aliases(root)
     parsed, reused, reparsed = {}, 0, 0
     for rel in files:
         full = root / rel
@@ -377,7 +422,7 @@ def build(root: Path, outdir: Path, force=False):
             if p["lang"] == "python":
                 targets |= resolve_python(imp, rel, fset)
             else:
-                targets |= resolve_spec(imp["spec"], rel, fset, plain_relative=(p["lang"] == "md"))
+                targets |= resolve_spec(imp["spec"], rel, fset, plain_relative=(p["lang"] == "md"), ts_alias=ts_alias)
             e = external_name(imp)
             if e and not (p["lang"] == "md"):
                 ext.add(e)
@@ -405,6 +450,7 @@ def build(root: Path, outdir: Path, force=False):
         "version": VERSION, "root": str(root), "name": root.name, "built_at": int(time.time()),
         "nodes": nodes, "edges": edges,
         "stats": {"files": len(nodes), "edges": len(edges), "reused": reused, "reparsed": reparsed},
+        "skipped_big": big[:20],
     }
     cache_path.write_text(json.dumps({"version": VERSION, "files": parsed}, ensure_ascii=False), encoding="utf-8")
     (outdir / "graph.json").write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
@@ -439,6 +485,27 @@ def load_aliases(outdir: Path):
     except (OSError, ValueError):
         raw = {}
     return {fold(k): [fold(v) for v in vs] for k, vs in raw.items() if isinstance(vs, list)}
+
+
+def vocabulary(graph):
+    v = set()
+    for n in graph["nodes"]:
+        v |= set(n["terms"]) | set(tokens_of(n["id"])) | {t for sy in n["symbols"] for t in tokens_of(sy["name"])}
+        v |= set(tokens_of(n["summary"]))
+    return v
+
+
+def unmatched_terms(graph, text, aliases=None):
+    """Query words that appear nowhere in the code or docs, even through aliases: they need an alias."""
+    vocab = vocabulary(graph)
+    amap = {fold(k): [fold(x) for x in vs] for k, vs in TR_EN.items()}
+    amap.update(aliases or {})
+    out = []
+    for t in dict.fromkeys(tokens_of(text)):
+        if t in vocab or any(a in vocab for a in amap.get(t, [])):
+            continue
+        out.append(t)
+    return out
 
 
 def query(graph, text: str, budget: int = 6000, top: int = 12, hops: int = 1, aliases=None):
@@ -583,11 +650,13 @@ def main(argv=None):
         print(f"projgraph: {s['files']} dosya, {s['edges']} kenar (önbellekten {s['reused']}, yeniden okunan {s['reparsed']}) -> {outdir}/graph.json")
     elif a.cmd == "query":
         g = build(root, outdir)  # incremental: cheap when nothing changed
-        res = query(g, a.text, a.budget, a.top, a.hops, load_aliases(outdir))
+        aliases = load_aliases(outdir)
+        res = query(g, a.text, a.budget, a.top, a.hops, aliases)
+        miss = unmatched_terms(g, a.text, aliases)
         if a.json:
-            print(json.dumps(res, ensure_ascii=False, indent=1))
+            print(json.dumps({"results": res, "unmatched_terms": miss}, ensure_ascii=False, indent=1))
         elif not res:
-            print("eşleşen dosya yok")
+            print("eşleşen dosya yok" + (f"; kodda ve dokümanlarda geçmeyen kelimeler: {', '.join(miss)} (aliases.json'a ekle)" if miss else ""))
         else:
             kept = [r for r in res if not r.get("skipped")]
             over = [r for r in res if r.get("skipped")]
@@ -603,6 +672,9 @@ def main(argv=None):
                     print("    içe alır: " + ", ".join(r["imports"]))
                 if r["imported_by"]:
                     print("    içe alanlar: " + ", ".join(r["imported_by"]))
+            if miss:
+                print(f"\nuyarı: bu kelimeler kodda ve dokümanlarda hiç geçmiyor, sonuçlara katkıları yok: {', '.join(miss)}. "
+                      f"Karşılığı olan kod terimini `{outdir}/aliases.json` içine ekle, örnek: {{\"{miss[0]}\": [\"kodda_geçen_isim\"]}}")
             if over:
                 print("\nbütçeye sığmadı (gerekirse sembol satırlarıyla kısmen oku): " + ", ".join(f"{r['file']} (~{r['tokens']} tok)" for r in over))
     elif a.cmd == "neighbors":
@@ -630,6 +702,8 @@ def main(argv=None):
         cyc = find_cycles([n["id"] for n in ns], [(e["s"], e["t"]) for e in g["edges"] if e["kind"] == "import"])
         print(f"döngüsel bağımlılık: {len(cyc)}" + ("" if not cyc else "  örnek: " + " -> ".join(cyc[0])))
         orphans = [n["id"] for n in ns if n["in"] == 0 and n["out"] == 0 and n["lang"] != "md"]
+        if g.get("skipped_big"):
+            print(f"çok büyük olduğu için atlanan dosya: {len(g['skipped_big'])}  " + ", ".join(f"{x['file']} ({x['bytes'] // 1024} KB)" for x in g["skipped_big"][:4]))
         print(f"bağlantısız kod dosyası: {len(orphans)}" + ("" if not orphans else "  " + ", ".join(orphans[:6])))
     elif a.cmd == "html":
         g = build(root, outdir)
