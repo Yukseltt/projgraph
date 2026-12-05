@@ -7,8 +7,10 @@ A Claude Code skill that builds a cached graph of a repository and uses it to de
 - `neighbors`, `stats`: dependency lookup, hubs, cycles, unconnected files.
 - `html`: a single-file interactive viewer with a force graph and a directory-level architecture diagram.
 
-Standard library only (Python 3.9+). Output goes to `<repo>/.projgraph/`, excluded via `.git/info/exclude`; tracked files are never changed.
+Standard library only (tested on Python 3.9 and later; the version is not enforced at runtime). Output goes to `<repo>/.projgraph/`, excluded via `.git/info/exclude`; tracked files are never changed.
 
 Install: `ln -s "$PWD" ~/.claude/skills/projgraph`. Run tests: `python3 -m unittest discover -s tests`.
 
 Limits: static imports only, keyword plus graph ranking (no embeddings), files over 400 KB skipped.
+
+License: MIT, see [LICENSE](LICENSE).
